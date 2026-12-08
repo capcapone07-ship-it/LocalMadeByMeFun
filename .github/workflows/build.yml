@@ -1,0 +1,45 @@
+name: Build IPA
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: |
+          for z in *.zip; do unzip -q -o "$z"; done
+          P=$(dirname "$(find . -name project.yml -not -path './.git/*' | head -1)")
+          echo "PROJ=$P" >> $GITHUB_ENV
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Get llama.xcframework
+        working-directory: ${{ env.PROJ }}
+        run: |
+          mkdir -p Frameworks && cd Frameworks
+          curl -fL -o x.zip https://github.com/ggml-org/llama.cpp/releases/download/b7999/llama-b7999-xcframework.zip
+          unzip -q x.zip && rm x.zip
+          if [ ! -d llama.xcframework ]; then mv "$(find . -maxdepth 3 -name llama.xcframework | head -1)" . ; fi
+      - name: Generate project
+        working-directory: ${{ env.PROJ }}
+        run: xcodegen generate
+      - name: Build
+        working-directory: ${{ env.PROJ }}
+        run: |
+          set -o pipefail
+          xcodebuild -project LocalAI.xcodeproj -scheme LocalAI -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log | tail -3
+      - name: Show errors
+        if: failure()
+        working-directory: ${{ env.PROJ }}
+        run: grep -E "error:" build.log | sort -u | head -10 | while IFS= read -r l; do echo "::error::$l"; done
+      - name: Package IPA
+        working-directory: ${{ env.PROJ }}
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/LocalAI.app Payload/
+          zip -qry LocalAI.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalAI-ipa
+          path: ${{ env.PROJ }}/LocalAI.ipa
